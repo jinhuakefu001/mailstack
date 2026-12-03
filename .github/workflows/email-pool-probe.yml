@@ -1,0 +1,63 @@
+name: email-pool-probe
+
+# 由本站后台通过 repository_dispatch 触发，payload:
+#   batch_id  - 批次号
+#   emails    - 待探测邮箱数组（最多100）
+#   callback  - 结果回调 URL（含 token）
+on:
+  repository_dispatch:
+    types: [email-pool-probe]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - run: pip install dnspython
+
+      - name: Prepare input
+        env:
+          EMAILS: ${{ toJSON(github.event.client_payload.emails) }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          emails = json.loads(os.environ['EMAILS'])
+          with open('/tmp/emails.txt', 'w', encoding='utf-8') as f:
+              for e in emails:
+                  f.write(str(e).strip() + '\n')
+          print('prepared', len(emails), 'emails')
+          PY
+
+      - name: Probe via SMTP RCPT
+        run: python3 tools/api_probe.py /tmp/emails.txt /tmp/result.json
+
+      - name: Callback result
+        env:
+          BATCH: ${{ github.event.client_payload.batch_id }}
+          CALLBACK: ${{ github.event.client_payload.callback }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          result = json.load(open('/tmp/result.json', encoding='utf-8'))
+          payload = json.dumps({
+              'batch_id': os.environ['BATCH'],
+              'results': result,
+          }).encode('utf-8')
+          req = urllib.request.Request(
+              os.environ['CALLBACK'],
+              data=payload,
+              headers={'Content-Type': 'application/json'},
+              method='POST',
+          )
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              print('callback status:', resp.status, resp.read(200).decode('utf-8', 'replace'))
+          PY
