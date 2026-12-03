@@ -52,12 +52,29 @@ jobs:
               'batch_id': os.environ['BATCH'],
               'results': result,
           }).encode('utf-8')
+          # 伪装浏览器 UA：站点经 Cloudflare，Python 默认 UA 会被 403 拦截
+          ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36'
           req = urllib.request.Request(
               os.environ['CALLBACK'],
               data=payload,
-              headers={'Content-Type': 'application/json'},
+              headers={'Content-Type': 'application/json', 'User-Agent': ua},
               method='POST',
           )
-          with urllib.request.urlopen(req, timeout=30) as resp:
-              print('callback status:', resp.status, resp.read(200).decode('utf-8', 'replace'))
+          import urllib.error
+          for attempt in range(3):
+              try:
+                  with urllib.request.urlopen(req, timeout=30) as resp:
+                      print('callback status:', resp.status, resp.read(200).decode('utf-8', 'replace'))
+                  break
+              except urllib.error.HTTPError as e:
+                  body = e.read(200).decode('utf-8', 'replace')
+                  print('callback attempt', attempt + 1, 'HTTP', e.code, body)
+                  if e.code in (409,):  # 重复回调，视为成功
+                      break
+                  if attempt == 2:
+                      raise
+              except Exception as e:
+                  print('callback attempt', attempt + 1, 'error:', e)
+                  if attempt == 2:
+                      raise
           PY
